@@ -6,16 +6,32 @@
 // tree, read text, and verify that the values of widget properties are correct.
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:genealogy_app/app.dart';
+import 'package:genealogy_app/features/tree/providers/tree_provider.dart';
+import 'package:genealogy_app/features/tree/tree_screen.dart';
 
 void main() {
-  testWidgets('App builds without crashing smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(GenealogyApp());
-
-    // Verify that our app renders by finding a specific widget (or at least no crash)
-    expect(find.byType(MaterialApp), findsOneWidget);
+  testWidgets('Empty shared tree falls back to searchable bundled records',
+      (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [familyTreeProvider.overrideWith((ref) => Stream.value([]))],
+      child: const MaterialApp(home: TreeScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Bundled family records'), findsOneWidget);
+    expect(find.text('Gaibi Sab'), findsNothing);
+    await tester.tap(find.text('Abdul Rahman'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gaibi Sab'), findsOneWidget);
+    await tester.tap(find.text('Abdul Rahman'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gaibi Sab'), findsNothing);
+    await tester.tap(find.byTooltip('Search family'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'moinuddin');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Moinuddin'), findsOneWidget);
   });
 }

@@ -39,9 +39,7 @@ class FamilyTreeRepository {
   Future<PersonNode?> getPerson(String treeId, String personId) async {
     final doc = await _persons(treeId).doc(personId).get();
     if (!doc.exists) return null;
-    return PersonModel.fromDoc(
-            doc as DocumentSnapshot<Map<String, dynamic>>)
-        .toDomain();
+    return PersonModel.fromDoc(doc).toDomain();
   }
 
   // ── Add person ─────────────────────────────────────────────────────────────
@@ -108,9 +106,7 @@ class FamilyTreeRepository {
     final doc = await col.doc(personId).get();
     if (!doc.exists) return;
 
-    final person =
-        PersonModel.fromDoc(doc as DocumentSnapshot<Map<String, dynamic>>)
-            .toDomain();
+    final person = PersonModel.fromDoc(doc).toDomain();
 
     // Remove from all parents' childIds.
     for (final parentId in person.parentIds) {
@@ -156,79 +152,6 @@ class FamilyTreeRepository {
         .update({'divorcedFrom': FieldValue.delete()});
   }
 
-  // ── One-time seed ──────────────────────────────────────────────────────────
-
-  /// Pushes the initial hardcoded list to Firestore in batches of 500.
-  /// Safe to call multiple times — uses `set` with merge so existing docs
-  /// are not duplicated.
-  Future<void> seedInitialData(
-      String treeId, List<PersonNode> nodes) async {
-    const batchLimit = 499;
-    var batch = _firestore.batch();
-    int count = 0;
-
-    for (final node in nodes) {
-      final model = PersonModel.fromDomain(node);
-      batch.set(
-        _persons(treeId).doc(node.id),
-        model.toJson(),
-        SetOptions(merge: true),
-      );
-      count++;
-      if (count >= batchLimit) {
-        await batch.commit();
-        batch = _firestore.batch();
-        count = 0;
-      }
-    }
-
-    if (count > 0) await batch.commit();
-  }
-
-  /// Deletes ALL existing persons then writes [nodes] from scratch.
-  /// Use when pushing an updated seed dataset to replace stale data.
-  Future<void> forceSeedData(
-      String treeId, List<PersonNode> nodes) async {
-    const batchLimit = 499;
-
-    // 1. Delete all existing person documents in pages.
-    var snap = await _persons(treeId).limit(batchLimit).get();
-    while (snap.docs.isNotEmpty) {
-      final deleteBatch = _firestore.batch();
-      for (final doc in snap.docs) {
-        deleteBatch.delete(doc.reference);
-      }
-      await deleteBatch.commit();
-      snap = await _persons(treeId).limit(batchLimit).get();
-    }
-
-    // 2. Write all new documents in batches of 499.
-    var batch = _firestore.batch();
-    int count = 0;
-    for (final node in nodes) {
-      final model = PersonModel.fromDomain(node);
-      batch.set(
-        _persons(treeId).doc(node.id),
-        model.toJson(),
-        SetOptions(merge: true),
-      );
-      count++;
-      if (count >= batchLimit) {
-        await batch.commit();
-        batch = _firestore.batch();
-        count = 0;
-      }
-    }
-    if (count > 0) await batch.commit();
-  }
-
-  // ── Check if tree has data ─────────────────────────────────────────────────
-
-  Future<bool> treeHasData(String treeId) async {
-    final snap =
-        await _persons(treeId).limit(1).get();
-    return snap.docs.isNotEmpty;
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

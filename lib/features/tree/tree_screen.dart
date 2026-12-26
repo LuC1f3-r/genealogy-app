@@ -7,6 +7,7 @@ import '../../theme/app_text_styles.dart';
 import '../auth/auth_provider.dart';
 import 'providers/tree_provider.dart';
 import 'widgets/add_person_sheet.dart';
+import 'widgets/family_branch_list.dart';
 import 'widgets/family_tree_canvas.dart';
 import 'widgets/person_card.dart';
 
@@ -14,13 +15,11 @@ import 'widgets/person_card.dart';
 // Seed data — exported so tree_provider.dart can push it to Firestore
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// The initial Janvekar family dataset.
-/// This list is pushed to Firestore ONE TIME on first admin sign-in via
-/// [seedIfEmptyProvider]. After that, all data comes from Firestore.
+/// Bundled Janvekar family records, available without a Firestore connection.
 const kSeedNodes = <PersonNode>[
   PersonNode(
     id: 'main-root',
-    name: 'Adbul Rehman',
+    name: 'Abdul Rahman',
     currentLocation: 'Bijapur, KA',
     gender: PersonGender.male,
     isLiving: false,
@@ -34,16 +33,26 @@ const kSeedNodes = <PersonNode>[
     gender: PersonGender.male,
     isLiving: false,
     parentIds: ['main-root'],
+    childIds: ['moinuddin'],
+    childRelType: ChildRelType.biological,
+  ),
+  // Handwritten overview, circled page 5 (WA0002).
+  PersonNode(
+    id: 'moinuddin',
+    name: 'Moinuddin',
+    gender: PersonGender.male,
+    parentIds: ['sub-main-root'],
     childIds: ['dad-root'],
     childRelType: ChildRelType.biological,
   ),
   PersonNode(
     id: 'dad-root',
     name: 'Makatoom Sab',
+    dod: '1884',
     currentLocation: 'Bijapur, KA',
     gender: PersonGender.male,
     isLiving: false,
-    parentIds: ['sub-main-root'],
+    parentIds: ['moinuddin'],
     childIds: ['root'],
     childRelType: ChildRelType.biological,
   ),
@@ -1585,22 +1594,34 @@ class TreeScreen extends ConsumerStatefulWidget {
 }
 
 class _TreeScreenState extends ConsumerState<TreeScreen> {
+  bool _showArchive = false;
+  bool _showDiagram = false;
+
+  Widget _buildTree(List<PersonNode> nodes, {required String source}) {
+    if (_showDiagram) {
+      return FamilyTreeCanvas(
+        key: ValueKey(source),
+        nodes: nodes,
+        onPersonTap: _onPersonTap,
+      );
+    }
+    return FamilyBranchList(
+      key: PageStorageKey(source),
+      nodes: nodes,
+      onPersonTap: _onPersonTap,
+    );
+  }
   /// Cached snapshot of the current node list.
   /// Updated on every `familyTreeProvider` rebuild so the FAB and other
   /// callbacks always have an up-to-date list to hand to [AddPersonSheet].
   List<PersonNode> _currentNodes = [];
 
-  @override
-  void initState() {
-    super.initState();
-    // Push the 24-person seed dataset to Firestore on first launch.
-    // seedIfEmpty is a no-op once data exists, so it is safe to call on
-    // every launch. Any write errors are logged to the debug console.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(seedIfEmptyProvider.future).catchError((Object e) {
-        debugPrint('[Seed] Failed to seed Firestore: $e');
-      });
-    });
+  Future<void> _search(List<PersonNode> nodes) async {
+    final person = await showSearch<PersonNode?>(
+      context: context,
+      delegate: _PersonSearch(nodes),
+    );
+    if (mounted && person != null) _onPersonTap(person);
   }
 
   void _onPersonTap(PersonNode person) {
@@ -1616,6 +1637,11 @@ class _TreeScreenState extends ConsumerState<TreeScreen> {
   Widget build(BuildContext context) {
     final treeAsync = ref.watch(familyTreeProvider);
     final admin = ref.watch(isAdminProvider);
+    final liveNodes = treeAsync.asData?.value;
+    final archive = _showArchive ||
+        treeAsync.hasError ||
+        (liveNodes?.isEmpty ?? false);
+    final searchable = archive ? kSeedNodes : liveNodes;
 
     return Scaffold(
       backgroundColor: AppColors.surface,
@@ -1627,13 +1653,55 @@ class _TreeScreenState extends ConsumerState<TreeScreen> {
           children: [
             Icon(Icons.shield, color: AppColors.primary, size: 20),
             SizedBox(width: 8),
-            Text('The Janvekar Family Tree'),
+            Flexible(
+              child: Text('Janvekar Family Tree', overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
-        actions: const [],
+        actions: [
+          IconButton(
+            tooltip: _showDiagram ? 'Show family branches' : 'Show tree diagram',
+            onPressed: () => setState(() => _showDiagram = !_showDiagram),
+            icon: Icon(_showDiagram
+                ? Icons.view_list_outlined
+                : Icons.account_tree_outlined),
+          ),
+          IconButton(
+            tooltip: 'Search family',
+            onPressed: searchable == null ? null : () => _search(searchable),
+            icon: const Icon(Icons.search),
+          ),
+          IconButton(
+            tooltip: _showArchive ? 'Show shared tree' : 'Show bundled records',
+            onPressed: () => setState(() => _showArchive = !_showArchive),
+            icon: const Icon(Icons.library_books_outlined),
+          ),
+        ],
       ),
 
-      body: treeAsync.when(
+      body: archive
+          ? Column(
+              children: [
+                ListTile(
+                  title: const Text('Bundled family records'),
+                  subtitle: Text(treeAsync.hasError
+                      ? 'Shared tree unavailable'
+                      : liveNodes?.isEmpty == true
+                          ? 'Shared tree is empty'
+                          : 'Based on the family archive'),
+                  trailing: treeAsync.hasError
+                      ? TextButton(
+                          onPressed: () => ref.invalidate(familyTreeProvider),
+                          child: const Text('Retry'),
+                        )
+                      : null,
+                ),
+                Expanded(
+                  child: _buildTree(kSeedNodes, source: 'bundled'),
+                ),
+              ],
+            )
+          : treeAsync.when(
         // ── Loading ──────────────────────────────────────────────────────
         loading: () => const _TreeSkeleton(),
 
@@ -1672,15 +1740,12 @@ class _TreeScreenState extends ConsumerState<TreeScreen> {
           _currentNodes = nodes;
           return nodes.isEmpty
               ? _EmptyTree(isAdmin: admin)
-              : FamilyTreeCanvas(
-                  nodes: nodes,
-                  onPersonTap: _onPersonTap,
-                );
+              : _buildTree(nodes, source: 'shared');
         },
       ),
 
       // FAB shown only to admin.
-      floatingActionButton: admin
+      floatingActionButton: admin && !archive && liveNodes != null
           ? FloatingActionButton(
               onPressed: () => showAddPersonSheet(context, _currentNodes),
               tooltip: 'Add person',
@@ -1695,21 +1760,70 @@ class _TreeScreenState extends ConsumerState<TreeScreen> {
 // Loading skeleton
 // ─────────────────────────────────────────────────────────────────────────────
 
+class _PersonSearch extends SearchDelegate<PersonNode?> {
+  _PersonSearch(this.nodes) : super(searchFieldLabel: 'Search by name');
+
+  final List<PersonNode> nodes;
+
+  @override
+  List<Widget> buildActions(BuildContext context) => [
+        IconButton(
+          tooltip: 'Clear search',
+          onPressed: () => query = '',
+          icon: const Icon(Icons.clear),
+        ),
+      ];
+
+  @override
+  Widget buildLeading(BuildContext context) => BackButton(
+        onPressed: () => close(context, null),
+      );
+
+  @override
+  Widget buildResults(BuildContext context) => buildSuggestions(context);
+
+  @override
+  Widget buildSuggestions(BuildContext context) {
+    final terms = query.toLowerCase().trim().split(RegExp(r'\s+'));
+    final matches = nodes
+        .where((person) => terms.every(person.name.toLowerCase().contains))
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final byId = {for (final person in nodes) person.id: person};
+    if (matches.isEmpty) return const Center(child: Text('No matching names'));
+    return ListView.builder(
+      itemCount: matches.length,
+      itemBuilder: (context, index) {
+        final person = matches[index];
+        final details = [
+          if (person.dob != null) 'Born ${person.dob}',
+          ...person.parentIds.map((id) => byId[id]?.name).whereType<String>(),
+        ];
+        return ListTile(
+          title: Text(person.name),
+          subtitle: details.isEmpty ? null : Text(details.join(' · ')),
+          onTap: () => close(context, person),
+        );
+      },
+    );
+  }
+}
+
 class _TreeSkeleton extends StatelessWidget {
   const _TreeSkeleton();
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(24),
+    return const SingleChildScrollView(
+      padding: EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          const SizedBox(height: 32),
+          SizedBox(height: 32),
           _SkeletonRow(count: 1, widths: [100]),
-          const SizedBox(height: 56),
+          SizedBox(height: 56),
           _SkeletonRow(count: 2, widths: [100, 100]),
-          const SizedBox(height: 56),
+          SizedBox(height: 56),
           _SkeletonRow(count: 3, widths: [100, 100, 100]),
         ],
       ),
@@ -1724,12 +1838,13 @@ class _SkeletonRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 16,
+      runSpacing: 8,
       children: List.generate(count, (i) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: _SkeletonCard(width: widths[i % widths.length]),
+        return _SkeletonCard(
+          width: widths[i % widths.length],
         );
       }),
     );
